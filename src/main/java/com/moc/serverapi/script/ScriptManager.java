@@ -4,163 +4,211 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonSyntaxException;
 import com.moc.serverapi.script.model.Script;
-import com.moc.serverapi.script.model.ScriptFile;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilenameFilter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public class ScriptManager {
 
     private static final Logger LOGGER = Logger.getLogger(ScriptManager.class.getName());
-    private static final String SCRIPTS_FILE_NAME = "scripts.json";
+    private static final String SCRIPTS_DIR_NAME = "scripts";
     private static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting()
             .disableHtmlEscaping()
             .create();
 
-    private final File dataFolder;
-    private ScriptFile scriptFile;
+    private final File scriptsDir;
+    private final List<Script> scripts;
 
     public ScriptManager(File dataFolder) {
-        this.dataFolder = dataFolder;
+        this.scriptsDir = new File(dataFolder, SCRIPTS_DIR_NAME);
+        this.scripts = new CopyOnWriteArrayList<>();
     }
 
     public void loadScripts() {
-        File scriptsFile = getScriptsFile();
-        if (!scriptsFile.exists()) {
-            LOGGER.info("脚本文件不存在，将创建默认空文件: " + scriptsFile.getAbsolutePath());
-            scriptFile = new ScriptFile();
-            saveScripts();
-            return;
-        }
-        scriptFile = readScriptFileFromFile(scriptsFile);
-        if (scriptFile == null) {
-            LOGGER.warning("脚本文件解析失败，创建默认空文件");
-            scriptFile = new ScriptFile();
-            saveScripts();
-        }
-    }
+        scripts.clear();
+        ensureDirectory(scriptsDir);
 
-    public void saveScripts() {
-        if (scriptFile == null) {
-            LOGGER.warning("拒绝保存 null 脚本文件");
+        File[] files = scriptsDir.listFiles(new FilenameFilter() {
+            @Override
+            public boolean accept(File dir, String name) {
+                return name.endsWith(".json");
+            }
+        });
+
+        if (files == null || files.length == 0) {
+            LOGGER.info("scripts/ 目录为空，无脚本加载");
             return;
         }
-        File scriptsFile = getScriptsFile();
-        ensureParentDirectory(scriptsFile);
-        writeScriptFileToFile(scriptFile, scriptsFile);
+
+        int loaded = 0;
+        for (File file : files) {
+            Script script = readScriptFile(file);
+            if (script != null) {
+                scripts.add(script);
+                loaded++;
+            }
+        }
+        LOGGER.info("已从 scripts/ 目录加载 " + loaded + " 个脚本文件");
     }
 
     public List<Script> getScripts() {
-        if (scriptFile == null) {
-            return Collections.emptyList();
-        }
-        return scriptFile.getScripts();
+        return Collections.unmodifiableList(scripts);
     }
 
     public Optional<Script> getScript(String id) {
-        if (scriptFile == null || id == null) {
+        if (id == null) {
             return Optional.empty();
         }
-        return scriptFile.getScripts().stream()
+        return scripts.stream()
                 .filter(s -> id.equals(s.getId()))
                 .findFirst();
     }
 
-    public void setScripts(ScriptFile file) {
-        this.scriptFile = file;
-        saveScripts();
+    public void saveAllScripts(List<Script> newScripts) {
+        if (newScripts == null) {
+            return;
+        }
+        ensureDirectory(scriptsDir);
+
+        Map<String, Script> incoming = new ConcurrentHashMap<>();
+        for (Script s : newScripts) {
+            if (s.getId() != null) {
+                incoming.put(s.getId(), s);
+            }
+        }
+
+        for (Script existing : scripts) {
+            if (!incoming.containsKey(existing.getId())) {
+                deleteScriptFile(existing.getId());
+            }
+        }
+
+        for (Script s : newScripts) {
+            if (s.getId() == null) {
+                continue;
+            }
+            saveScriptFile(s);
+        }
+
+        this.scripts.clear();
+        this.scripts.addAll(newScripts);
+    }
+
+    public void saveScript(Script script) {
+        if (script == null || script.getId() == null) {
+            return;
+        }
+        ensureDirectory(scriptsDir);
+        saveScriptFile(script);
+        scripts.removeIf(s -> script.getId().equals(s.getId()));
+        scripts.add(script);
     }
 
     public boolean enableScript(String id) {
-        Optional<Script> script = getScript(id);
-        if (script.isPresent()) {
-            script.get().setEnabled(true);
-            saveScripts();
-            return true;
+        Optional<Script> opt = getScript(id);
+        if (!opt.isPresent()) {
+            return false;
         }
-        return false;
+        Script script = opt.get();
+        script.setEnabled(true);
+        saveScriptFile(script);
+        return true;
     }
 
     public boolean disableScript(String id) {
-        Optional<Script> script = getScript(id);
-        if (script.isPresent()) {
-            script.get().setEnabled(false);
-            saveScripts();
-            return true;
+        Optional<Script> opt = getScript(id);
+        if (!opt.isPresent()) {
+            return false;
         }
-        return false;
+        Script script = opt.get();
+        script.setEnabled(false);
+        saveScriptFile(script);
+        return true;
     }
 
     public boolean deleteScript(String id) {
-        if (scriptFile == null) {
-            return false;
-        }
-        boolean removed = scriptFile.getScripts().removeIf(s -> id.equals(s.getId()));
+        boolean removed = scripts.removeIf(s -> id.equals(s.getId()));
         if (removed) {
-            saveScripts();
+            deleteScriptFile(id);
         }
         return removed;
     }
 
     public int getScriptCount() {
-        if (scriptFile == null) {
-            return 0;
+        return scripts.size();
+    }
+
+    public File getScriptsDir() {
+        return scriptsDir;
+    }
+
+    private void saveScriptFile(Script script) {
+        File file = scriptFile(script.getId());
+        try (Writer writer = new OutputStreamWriter(
+                new FileOutputStream(file), StandardCharsets.UTF_8)) {
+            GSON.toJson(script, writer);
+        } catch (IOException e) {
+            LOGGER.log(Level.SEVERE, "保存脚本文件失败: " + file.getAbsolutePath(), e);
         }
-        return scriptFile.getScripts().size();
     }
 
-    public File getScriptsFile() {
-        return new File(dataFolder, SCRIPTS_FILE_NAME);
-    }
-
-    private ScriptFile readScriptFileFromFile(File file) {
+    private Script readScriptFile(File file) {
         try (Reader reader = new InputStreamReader(
                 new FileInputStream(file), StandardCharsets.UTF_8)) {
-            ScriptFile parsed = GSON.fromJson(reader, ScriptFile.class);
-            if (parsed == null) {
-                LOGGER.warning("脚本文件内容为空，JSON 解析返回 null");
+            Script script = GSON.fromJson(reader, Script.class);
+            if (script == null || script.getId() == null) {
+                LOGGER.warning("脚本文件无效 (缺少 id): " + file.getName());
                 return null;
             }
-            LOGGER.info("脚本文件加载成功: " + file.getAbsolutePath()
-                    + " (脚本数: " + (parsed.getScripts() != null ? parsed.getScripts().size() : 0) + ")");
-            return parsed;
+            return script;
         } catch (IOException e) {
             LOGGER.log(Level.WARNING, "读取脚本文件失败: " + file.getAbsolutePath(), e);
             return null;
         } catch (JsonSyntaxException e) {
-            LOGGER.log(Level.WARNING, "脚本 JSON 格式错误: " + file.getAbsolutePath(), e);
+            LOGGER.log(Level.WARNING, "脚本 JSON 格式错误: " + file.getName(), e);
             return null;
         }
     }
 
-    private void writeScriptFileToFile(ScriptFile file, File target) {
-        try (Writer writer = new OutputStreamWriter(
-                new FileOutputStream(target), StandardCharsets.UTF_8)) {
-            GSON.toJson(file, writer);
-        } catch (IOException e) {
-            LOGGER.log(Level.SEVERE, "保存脚本文件失败: " + target.getAbsolutePath(), e);
+    private void deleteScriptFile(String id) {
+        File file = scriptFile(id);
+        if (file.exists()) {
+            boolean deleted = file.delete();
+            if (!deleted) {
+                LOGGER.warning("无法删除脚本文件: " + file.getAbsolutePath());
+            }
         }
     }
 
-    private void ensureParentDirectory(File file) {
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            boolean created = parent.mkdirs();
+    private File scriptFile(String id) {
+        return new File(scriptsDir, id + ".json");
+    }
+
+    private void ensureDirectory(File dir) {
+        if (!dir.exists()) {
+            boolean created = dir.mkdirs();
             if (!created) {
-                LOGGER.warning("无法创建目录: " + parent.getAbsolutePath());
+                LOGGER.warning("无法创建目录: " + dir.getAbsolutePath());
+            } else {
+                LOGGER.info("已创建脚本目录: " + dir.getAbsolutePath());
             }
         }
     }

@@ -323,11 +323,11 @@ public class HttpServer {
             String body = request.content().toString(StandardCharsets.UTF_8);
             try {
                 ScriptFile newScripts = GSON.fromJson(body, ScriptFile.class);
-                if (newScripts == null) {
+                if (newScripts == null || newScripts.getScripts() == null) {
                     sendError(ctx, HttpResponseStatus.BAD_REQUEST, "Invalid JSON");
                     return;
                 }
-                plugin.getScriptManager().setScripts(newScripts);
+                plugin.getScriptManager().saveAllScripts(newScripts.getScripts());
                 JsonObject json = new JsonObject();
                 json.addProperty("status", "ok");
                 sendJson(ctx, HttpResponseStatus.OK, json.toString());

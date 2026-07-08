@@ -87,8 +87,6 @@ public class ScriptTriggerManager implements Listener {
             return;
         }
         Player player = (Player) event.getEntity();
-        ExecutionContext ctx = new ExecutionContext("", player);
-        ctx.setVariable("__trigger_damage", event.getFinalDamage());
         List<Script> scripts = plugin.getScriptManager().getScripts();
         for (Script script : scripts) {
             if (!script.isEnabled()) {
@@ -98,7 +96,7 @@ public class ScriptTriggerManager implements Listener {
             if (trigger == null || !"player_damage".equals(trigger.getType())) {
                 continue;
             }
-            ctx = new ExecutionContext(script.getId(), player);
+            ExecutionContext ctx = new ExecutionContext(script.getId(), player);
             ctx.setVariable("__trigger_damage", event.getFinalDamage());
             scriptEngine.execute(script, ctx);
         }
