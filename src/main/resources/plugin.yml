@@ -1,0 +1,24 @@
+name: ServerAPI
+version: 1.0.0
+main: com.moc.serverapi.ServerApiPlugin
+api-version: "1.21"
+description: 通过 WebSocket 将 Minecraft 游戏数据实时传输至外部客户端
+author: MOC
+
+commands:
+  serverapi:
+    aliases: sapi
+    description: ServerAPI 主管理命令（仅 OP 可用）
+    usage: /serverapi <reload|enable|disable|enable-all|disable-all|setport|password|status|editor|script|apply>
+    permission: serverapi.admin
+    permission-message: §c你没有权限使用此命令
+
+permissions:
+  serverapi.admin:
+    description: 使用 /serverapi 管理命令
+    default: op
+  serverapi.*:
+    description: ServerAPI 全部权限
+    default: op
+    children:
+      serverapi.admin: true

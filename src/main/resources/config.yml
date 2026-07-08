@@ -1,0 +1,10 @@
+websocket:
+  port: 9001
+  max-connections: 50
+http:
+  port: 9002
+  bind-address: "0.0.0.0"
+auth:
+  password-hash: ""
+editor:
+  title: "ServerAPI Editor"

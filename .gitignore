@@ -1,0 +1,46 @@
+# Maven
+target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+release.properties
+dependency-reduced-pom.xml
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.classpath
+.project
+.settings/
+.vscode/
+
+# OS
+Thumbs.db
+.DS_Store
+*.swp
+*.swo
+*~
+
+# AI / LLM
+.playwright-mcp/
+*.opencompass*
+.opencode/
+
+# Design docs
+docs/
+
+# Node / Vite frontend
+editor-ui/
+
+# Minecraft test server - exclude large files
+test-server/
+
+# Keep only essential test server configs (if needed, use sparse checkout)
+# test-server/server.properties
+# test-server/eula.txt
+# test-server/bukkit.yml
+# test-server/spigot.yml
+# test-server/paper-global.yml
+# test-server/paper-world-defaults.yml

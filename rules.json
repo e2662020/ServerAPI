@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "global_enabled": true,
+  "rules": {
+    "messages": [
+      {
+        "id": "msg_global",
+        "enabled": true,
+        "pattern": "\\[Global\\].*",
+        "trigger": "event"
+      },
+      {
+        "id": "msg_admin",
+        "enabled": false,
+        "pattern": "\\[Admin\\].*",
+        "trigger": "event"
+      },
+      {
+        "id": "msg_broken",
+        "enabled": true,
+        "pattern": "[invalid",
+        "trigger": "event"
+      }
+    ],
+    "scoreboard": [
+      {
+        "id": "sb_deaths",
+        "enabled": true,
+        "objective": "deaths",
+        "trigger": "poll",
+        "interval": 5000
+      },
+      {
+        "id": "sb_kills",
+        "enabled": false,
+        "objective": "kills",
+        "trigger": "poll",
+        "interval": 3000
+      }
+    ],
+    "player_info": [
+      {
+        "id": "pi_health",
+        "enabled": true,
+        "fields": [
+          "health",
+          "level",
+          "food"
+        ],
+        "trigger": "event",
+        "interval": 0
+      },
+      {
+        "id": "pi_position",
+        "enabled": true,
+        "fields": [
+          "location"
+        ],
+        "trigger": "poll",
+        "interval": 1000
+      },
+      {
+        "id": "pi_disabled",
+        "enabled": false,
+        "fields": [
+          "xp"
+        ],
+        "trigger": "event",
+        "interval": 0
+      }
+    ]
+  }
+}
