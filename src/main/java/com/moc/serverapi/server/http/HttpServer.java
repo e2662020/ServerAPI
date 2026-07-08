@@ -6,7 +6,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonSyntaxException;
 import com.moc.serverapi.ServerApiPlugin;
-import com.moc.serverapi.rule.model.RuleSet;
 import com.moc.serverapi.script.model.Script;
 import com.moc.serverapi.script.model.ScriptFile;
 import com.moc.serverapi.server.http.auth.AuthFilter;
@@ -45,8 +44,6 @@ import java.util.logging.Logger;
  * Netty HTTP 服务端，提供编辑器静态页面和 REST API。
  * 路由:
  *   GET    /                  → 编辑器首页
- *   GET    /api/rules         → 获取规则 JSON
- *   PUT    /api/rules         → 保存规则 JSON
  *   POST   /api/login         → 密码登录
  *   GET    /api/status        → 插件状态
  *   GET    /api/scripts       → 获取所有脚本
@@ -55,6 +52,7 @@ import java.util.logging.Logger;
  *   PATCH  /api/scripts/:id   → 启用/禁用脚本
  *   DELETE /api/scripts/:id   → 删除脚本
  *   GET    /api/node-types    → 获取可用操作类型
+ *   POST   /api/apply/:id     → 应用编辑器会话更改
  */
 public class HttpServer {
 
@@ -76,9 +74,6 @@ public class HttpServer {
         this.authFilter = authFilter;
     }
 
-    /**
-     * 启动 HTTP 服务端并绑定端口和地址。
-     */
     public void start(EventLoopGroup bossGroup, EventLoopGroup workerGroup)
             throws InterruptedException {
         int port = plugin.getPluginConfig().getHttpPort();
@@ -90,9 +85,6 @@ public class HttpServer {
         LOGGER.info("HTTP 服务已启动，地址: " + address + ":" + port);
     }
 
-    /**
-     * 关闭 HTTP 服务端。
-     */
     public void shutdown() {
         if (serverChannel != null) {
             serverChannel.close();
@@ -101,9 +93,6 @@ public class HttpServer {
         LOGGER.info("HTTP 服务已停止");
     }
 
-    /**
-     * 创建 ServerBootstrap 并配置管道。
-     */
     private ServerBootstrap createBootstrap(EventLoopGroup bossGroup,
                                              EventLoopGroup workerGroup) {
         ServerBootstrap bootstrap = new ServerBootstrap();
@@ -113,9 +102,6 @@ public class HttpServer {
         return bootstrap;
     }
 
-    /**
-     * HTTP Channel 初始化器。
-     */
     private class HttpChannelInitializer
             extends ChannelInitializer<SocketChannel> {
         @Override
@@ -126,9 +112,6 @@ public class HttpServer {
         }
     }
 
-    /**
-     * HTTP 请求核心处理器，路由分发所有请求。
-     */
     private class HttpServerHandler
             extends SimpleChannelInboundHandler<FullHttpRequest> {
 
@@ -149,14 +132,12 @@ public class HttpServer {
             } else if (HttpMethod.DELETE.equals(method)) {
                 handleDelete(ctx, request, path);
             } else {
-                sendError(ctx, HttpResponseStatus.METHOD_NOT_ALLOWED,
-                        "Method not allowed");
+                sendError(ctx, HttpResponseStatus.METHOD_NOT_ALLOWED, "Method not allowed");
             }
         }
 
         @Override
-        public void exceptionCaught(ChannelHandlerContext ctx,
-                                     Throwable cause) {
+        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
             LOGGER.log(Level.WARNING, "HTTP 请求处理异常", cause);
             ctx.close();
         }
@@ -167,10 +148,6 @@ public class HttpServer {
                                 FullHttpRequest request, String path) {
             if ("/".equals(path) || "/login".equals(path)) {
                 serveStaticFile(ctx, "/web/index.html");
-                return;
-            }
-            if ("/api/rules".equals(path)) {
-                handleGetRules(ctx, request);
                 return;
             }
             if ("/api/status".equals(path)) {
@@ -193,8 +170,7 @@ public class HttpServer {
                 }
             }
             if (isUnsafePath(path)) {
-                sendError(ctx, HttpResponseStatus.FORBIDDEN,
-                        "Forbidden");
+                sendError(ctx, HttpResponseStatus.FORBIDDEN, "Forbidden");
                 return;
             }
             serveStaticFile(ctx, STATIC_ROOT + path.substring(1));
@@ -204,10 +180,6 @@ public class HttpServer {
 
         private void handlePut(ChannelHandlerContext ctx,
                                 FullHttpRequest request, String path) {
-            if ("/api/rules".equals(path)) {
-                handlePutRules(ctx, request);
-                return;
-            }
             if ("/api/scripts".equals(path)) {
                 handlePutScripts(ctx, request);
                 return;
@@ -251,23 +223,28 @@ public class HttpServer {
                 handleLogin(ctx, request);
                 return;
             }
+            if (path.startsWith("/api/apply/")) {
+                String sessionId = path.substring("/api/apply/".length());
+                if (!sessionId.isEmpty() && !sessionId.contains("/")) {
+                    handleApply(ctx, request, sessionId);
+                    return;
+                }
+            }
             sendError(ctx, HttpResponseStatus.NOT_FOUND, "Not found");
         }
 
-        // --- API 处理器 ---
+        // --- 认证 API ---
 
         private void handleLogin(ChannelHandlerContext ctx,
                                   FullHttpRequest request) {
             String body = request.content().toString(StandardCharsets.UTF_8);
             String password = extractPassword(body);
             if (password == null) {
-                sendError(ctx, HttpResponseStatus.BAD_REQUEST,
-                        "Missing password");
+                sendError(ctx, HttpResponseStatus.BAD_REQUEST, "Missing password");
                 return;
             }
             if (!plugin.getPluginConfig().verifyPassword(password)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Invalid password");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Invalid password");
                 return;
             }
             String token = authFilter.generateToken();
@@ -276,53 +253,12 @@ public class HttpServer {
             sendJson(ctx, HttpResponseStatus.OK, json.toString());
         }
 
-        private void handleGetRules(ChannelHandlerContext ctx,
-                                     FullHttpRequest request) {
-            if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
-                return;
-            }
-            RuleSet ruleSet = plugin.getRuleManager().getRuleSet();
-            if (ruleSet == null) {
-                sendError(ctx, HttpResponseStatus.NOT_FOUND,
-                        "No rules loaded");
-                return;
-            }
-            sendJson(ctx, HttpResponseStatus.OK, GSON.toJson(ruleSet));
-        }
-
-        private void handlePutRules(ChannelHandlerContext ctx,
-                                     FullHttpRequest request) {
-            if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
-                return;
-            }
-            String body = request.content().toString(StandardCharsets.UTF_8);
-            try {
-                RuleSet newRules = GSON.fromJson(body, RuleSet.class);
-                if (newRules == null) {
-                    sendError(ctx, HttpResponseStatus.BAD_REQUEST,
-                            "Invalid JSON");
-                    return;
-                }
-                plugin.getRuleManager().saveRules(newRules);
-                JsonObject json = new JsonObject();
-                json.addProperty("status", "ok");
-                json.addProperty("message", "Rules saved successfully");
-                sendJson(ctx, HttpResponseStatus.OK, json.toString());
-            } catch (JsonSyntaxException e) {
-                sendError(ctx, HttpResponseStatus.BAD_REQUEST,
-                        "Invalid JSON: " + e.getMessage());
-            }
-        }
+        // --- Status API ---
 
         private void handleStatus(ChannelHandlerContext ctx,
                                    FullHttpRequest request) {
             if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
                 return;
             }
             WebSocketSessionManager sessionManager = getSessionManager();
@@ -333,17 +269,15 @@ public class HttpServer {
             json.addProperty("tokens", authFilter.getTokenCount());
             json.addProperty("scriptCount", plugin.getScriptManager() != null
                     ? plugin.getScriptManager().getScriptCount() : 0);
-            json.addProperty("ruleCount", countRules());
             sendJson(ctx, HttpResponseStatus.OK, json.toString());
         }
 
-        // --- Script API 处理器 ---
+        // --- Script API ---
 
         private void handleGetScripts(ChannelHandlerContext ctx,
                                        FullHttpRequest request) {
             if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
                 return;
             }
             if (plugin.getScriptManager() == null) {
@@ -359,8 +293,7 @@ public class HttpServer {
         private void handleGetScript(ChannelHandlerContext ctx,
                                       FullHttpRequest request, String id) {
             if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
                 return;
             }
             if (plugin.getScriptManager() == null) {
@@ -379,8 +312,7 @@ public class HttpServer {
         private void handlePutScripts(ChannelHandlerContext ctx,
                                        FullHttpRequest request) {
             if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
                 return;
             }
             if (plugin.getScriptManager() == null) {
@@ -408,8 +340,7 @@ public class HttpServer {
         private void handlePatchScript(ChannelHandlerContext ctx,
                                         FullHttpRequest request, String id) {
             if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
                 return;
             }
             if (plugin.getScriptManager() == null) {
@@ -421,8 +352,7 @@ public class HttpServer {
             try {
                 JsonObject patch = GSON.fromJson(body, JsonObject.class);
                 if (patch == null || !patch.has("enabled")) {
-                    sendError(ctx, HttpResponseStatus.BAD_REQUEST,
-                            "Missing 'enabled' field");
+                    sendError(ctx, HttpResponseStatus.BAD_REQUEST, "Missing 'enabled' field");
                     return;
                 }
                 boolean enabled = patch.get("enabled").getAsBoolean();
@@ -445,8 +375,7 @@ public class HttpServer {
         private void handleDeleteScript(ChannelHandlerContext ctx,
                                          FullHttpRequest request, String id) {
             if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
                 return;
             }
             if (plugin.getScriptManager() == null) {
@@ -464,13 +393,27 @@ public class HttpServer {
             }
         }
 
+        // --- Apply API ---
+
+        private void handleApply(ChannelHandlerContext ctx,
+                                  FullHttpRequest request, String sessionId) {
+            if (!isAuthenticated(request)) {
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
+                return;
+            }
+            LOGGER.info("编辑器会话 " + sessionId + " 已应用更改");
+            JsonObject json = new JsonObject();
+            json.addProperty("status", "ok");
+            json.addProperty("message", "Scripts applied");
+            sendJson(ctx, HttpResponseStatus.OK, json.toString());
+        }
+
         // --- Node Types API ---
 
         private void handleGetNodeTypes(ChannelHandlerContext ctx,
                                          FullHttpRequest request) {
             if (!isAuthenticated(request)) {
-                sendError(ctx, HttpResponseStatus.UNAUTHORIZED,
-                        "Authentication required");
+                sendError(ctx, HttpResponseStatus.UNAUTHORIZED, "Authentication required");
                 return;
             }
             JsonObject nodeTypes = buildNodeTypesResponse();
@@ -635,42 +578,27 @@ public class HttpServer {
             JsonObject obj = new JsonObject();
             obj.addProperty("type", type);
             obj.addProperty("description", description);
-
-            JsonArray inputArray = new JsonArray();
-            for (String[] in : inputs) {
-                JsonObject port = new JsonObject();
-                port.addProperty("name", in[0]);
-                port.addProperty("type", in[1]);
-                inputArray.add(port);
-            }
-            obj.add("inputs", inputArray);
-
-            JsonArray outputArray = new JsonArray();
-            for (String[] out : outputs) {
-                JsonObject port = new JsonObject();
-                port.addProperty("name", out[0]);
-                port.addProperty("type", out[1]);
-                outputArray.add(port);
-            }
-            obj.add("outputs", outputArray);
-
-            JsonArray configArray = new JsonArray();
-            for (String[] cfg : configs) {
-                JsonObject c = new JsonObject();
-                c.addProperty("name", cfg[0]);
-                c.addProperty("type", cfg[1]);
-                configArray.add(c);
-            }
-            obj.add("config", configArray);
-
+            obj.add("inputs", buildPortArray(inputs));
+            obj.add("outputs", buildPortArray(outputs));
+            obj.add("config", buildPortArray(configs));
             array.add(obj);
+        }
+
+        private JsonArray buildPortArray(String[][] entries) {
+            JsonArray arr = new JsonArray();
+            for (String[] entry : entries) {
+                JsonObject port = new JsonObject();
+                port.addProperty("name", entry[0]);
+                port.addProperty("type", entry[1]);
+                arr.add(port);
+            }
+            return arr;
         }
 
         // --- 认证 ---
 
         private boolean isAuthenticated(FullHttpRequest request) {
-            String authHeader = request.headers().get(
-                    HttpHeaderNames.AUTHORIZATION);
+            String authHeader = request.headers().get(HttpHeaderNames.AUTHORIZATION);
             String cookieHeader = request.headers().get(HttpHeaderNames.COOKIE);
             String token = authFilter.extractToken(authHeader, cookieHeader);
             return authFilter.validateToken(token);
@@ -691,18 +619,14 @@ public class HttpServer {
                 FullHttpResponse response = new DefaultFullHttpResponse(
                         HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
                         Unpooled.wrappedBuffer(data));
-                response.headers().set(HttpHeaderNames.CONTENT_TYPE,
-                        contentType);
-                response.headers().set(HttpHeaderNames.CONTENT_LENGTH,
-                        data.length);
+                response.headers().set(HttpHeaderNames.CONTENT_TYPE, contentType);
+                response.headers().set(HttpHeaderNames.CONTENT_LENGTH, data.length);
                 response.headers().set(HttpHeaderNames.CACHE_CONTROL,
                         "no-cache, no-store, must-revalidate");
                 ctx.writeAndFlush(response);
             } catch (IOException e) {
-                LOGGER.log(Level.WARNING, "读取静态资源失败: "
-                        + resourcePath, e);
-                sendError(ctx, HttpResponseStatus.INTERNAL_SERVER_ERROR,
-                        "Internal error");
+                LOGGER.log(Level.WARNING, "读取静态资源失败: " + resourcePath, e);
+                sendError(ctx, HttpResponseStatus.INTERNAL_SERVER_ERROR, "Internal error");
             }
         }
 
@@ -733,25 +657,6 @@ public class HttpServer {
             return null;
         }
 
-        private int countRules() {
-            RuleSet ruleSet = plugin.getRuleManager().getRuleSet();
-            if (ruleSet == null || ruleSet.getRules() == null) {
-                return 0;
-            }
-            int count = 0;
-            RuleSet.Rules rules = ruleSet.getRules();
-            if (rules.getMessages() != null) {
-                count += rules.getMessages().size();
-            }
-            if (rules.getScoreboard() != null) {
-                count += rules.getScoreboard().size();
-            }
-            if (rules.getPlayerInfo() != null) {
-                count += rules.getPlayerInfo().size();
-            }
-            return count;
-        }
-
         private WebSocketSessionManager getSessionManager() {
             try {
                 return plugin.getNettyServer().getSessionManager();
@@ -775,14 +680,12 @@ public class HttpServer {
 
         private void sendJson(ChannelHandlerContext ctx,
                                HttpResponseStatus status, String json) {
-            ByteBuf content = Unpooled.copiedBuffer(json,
-                    StandardCharsets.UTF_8);
+            ByteBuf content = Unpooled.copiedBuffer(json, StandardCharsets.UTF_8);
             FullHttpResponse response = new DefaultFullHttpResponse(
                     HttpVersion.HTTP_1_1, status, content);
             response.headers().set(HttpHeaderNames.CONTENT_TYPE,
                     "application/json; charset=UTF-8");
-            response.headers().set(HttpHeaderNames.CONTENT_LENGTH,
-                    content.readableBytes());
+            response.headers().set(HttpHeaderNames.CONTENT_LENGTH, content.readableBytes());
             ctx.writeAndFlush(response);
         }
 
